@@ -50,6 +50,9 @@ void setup() {
     }
   }
 
+  // Started after the serial wait, which does not feed the watchdog
+  wdt_init(WDT_CONFIG_PER_2K);
+
   // EEPROM init
   uint8_t eepromVersion = EEPROM.read(0);
   if (eepromVersion != EEPROM_VERSION_BYTE) {
@@ -136,17 +139,33 @@ void setup() {
   // SHT4x init
   Wire.begin();
   sht.begin(Wire, SHT40_I2C_ADDR_44);
-  sht.softReset();
-  uint32_t serialNumber = 0;
-  uint16_t error = sht.serialNumber(serialNumber);
   Serial.println("Initialising SHT4x sensor...");
+  const uint8_t SHT_INIT_ATTEMPTS = 5;
+  uint32_t serialNumber = 0;
+  uint16_t error = 0;
+  for (uint8_t attempt = 1; attempt <= SHT_INIT_ATTEMPTS; attempt++) {
+    sht.softReset();
+    error = sht.serialNumber(serialNumber);
+    if (error == 0) {
+      break;
+    }
+    Serial.printf("SHT4x init attempt %u of %u failed\n\r", attempt, SHT_INIT_ATTEMPTS);
+    delay(100);
+    wdt_reset();
+  }
   if (error) {
     char errorMessage[64];
     Serial.print("Error trying to execute serialNumber(): ");
     errorToString(error, errorMessage, sizeof errorMessage);
     Serial.println(errorMessage);
     setLED(LED_RED);
-    while (1);
+    // Reset and try again. A software reset does not set the WDT cause bit,
+    // so the EEPROM reset counter is not incremented.
+    for (uint8_t i = 0; i < 10; i++) {
+      delay(100);
+      wdt_reset();
+    }
+    NVIC_SystemReset();
   }
   Serial.print("  serialNumber: ");
   Serial.print(serialNumber);
@@ -176,8 +195,6 @@ void setup() {
   setErrorState(STATUS_HEATER_bp, STATUS_HEATER_TEMP_UNSTABLE_bm);
 
   updateLED();
-
-  wdt_init ( WDT_CONFIG_PER_2K );
 
   Serial.println("Initialisation complete.");
   uint8_t systemStatus = getErrorState(STATUS_SYSTEM_bp) | STATUS_SYSTEM_OK_bm;
@@ -803,7 +820,7 @@ bool updateCO2(uint32_t lastReading_ts) {
   static bool sensorError = false;
   bool prevSensorError = sensorError;
 
-  if (millis() - lastReading_ts > CO2_MAX_DATA_AGE_MS) {
+  if (!CO2.hasReading() || millis() - lastReading_ts > CO2_MAX_DATA_AGE_MS) {
     setErrorState(STATUS_CO2_SENSOR_bp, STATUS_CO2_SENSOR_NOT_CONNECTED_bm);
     sensorError = true;
   } else if (isnan(CO2.CO2())) {
@@ -815,6 +832,8 @@ bool updateCO2(uint32_t lastReading_ts) {
   }
 
   if (sensorError) {
+    modbusInputRegisters.CO2ppm = 0;
+    modbusInputRegisters.CO2percent = 0.0;
     systemState.state = STATE_ERROR;
     return false;
   } else if (prevSensorError && systemState.state != STATE_CALIBRATING_O2) {

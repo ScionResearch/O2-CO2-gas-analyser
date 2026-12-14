@@ -66,7 +66,10 @@ bool CD100::manage() {
                 }
 
                 // Extract data
-                _lastCO2ppm = (converted[1] + _calibrationOffset) * _calibrationScale;
+                // Signed arithmetic so a negative calibrated value clamps to 0 instead of wrapping
+                float calibrated = ((int32_t)converted[1] + _calibrationOffset) * _calibrationScale;
+                _lastCO2ppm = calibrated < 0.0f ? 0 : (uint32_t)calibrated;
+                _hasReading = true;
                 _lastTemperatureC = (converted[3] * 0.1f) - 273.2f;
                 _lastFaultStatus = converted[2];
                 
@@ -79,6 +82,10 @@ bool CD100::manage() {
 
 uint32_t CD100::CO2() {
     return _lastCO2ppm;
+}
+
+bool CD100::hasReading() {
+    return _hasReading;
 }
 
 float CD100::temperature() {
